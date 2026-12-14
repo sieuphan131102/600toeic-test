@@ -79,6 +79,99 @@ export async function ocrPage(pdf, num) {
   return { text: data.text.trim(), words };
 }
 
+/* ---------- Chọn chữ mượt ---------- */
+// Khi kéo vào khe hở, trình duyệt hay nhảy sang dòng khác. Lớp "endOfContent" (user-select:none)
+// lấp khe hở đó. Dựa theo selectionchange nên chạy cả khi kéo bằng tay trên điện thoại.
+const chrome = Number(/\b(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent)?.[1] || 0);
+const needsAnchor = !/Firefox/.test(navigator.userAgent) && !(chrome >= 148);
+let previousRange = null;
+
+function resetLayer(layer) {
+  const end = layer.querySelector(".endOfContent");
+  if (end) { layer.append(end); end.style.cssText = ""; }
+  layer.classList.remove("selecting");
+}
+
+function stabilizeSelection() {
+  const sel = getSelection();
+  const range = sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+  for (const layer of document.querySelectorAll(".textLayer, .ocrLayer")) {
+    if (range?.intersectsNode(layer)) layer.classList.add("selecting");
+    else if (layer.classList.contains("selecting")) resetLayer(layer);
+  }
+  if (!range) { previousRange = null; return; }
+  if (!needsAnchor) return;
+  // Safari và Chrome cũ: đặt lớp chặn ngay sau điểm đang kéo
+  const fromStart = previousRange && (range.compareBoundaryPoints(Range.END_TO_END, previousRange) === 0
+    || range.compareBoundaryPoints(Range.START_TO_END, previousRange) === 0);
+  let anchor = fromStart ? range.startContainer : range.endContainer;
+  if (anchor.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode;
+  if (!fromStart && range.endOffset === 0) {
+    do {
+      while (anchor && !anchor.previousSibling) anchor = anchor.parentNode;
+      anchor = anchor?.previousSibling;
+    } while (anchor && !anchor.childNodes.length);
+  }
+  const layer = anchor?.parentElement?.closest(".textLayer, .ocrLayer");
+  const end = layer?.querySelector(".endOfContent");
+  if (end && anchor !== end) {
+    end.style.cssText = `width:${layer.offsetWidth}px;height:${layer.offsetHeight}px;user-select:text;-webkit-user-select:text`;
+    anchor.parentElement.insertBefore(end, fromStart ? anchor : anchor.nextSibling);
+  }
+  previousRange = range.cloneRange();
+}
+document.addEventListener("selectionchange", stabilizeSelection);
+
+// chỉ lấy khung của chữ được chọn (bỏ khung của phần tử bao ngoài)
+function textRects(range) {
+  const root = range.commonAncestorContainer;
+  const walker = document.createTreeWalker(root.nodeType === 1 ? root : root.parentNode, NodeFilter.SHOW_TEXT);
+  const rects = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    const part = document.createRange();
+    part.selectNodeContents(node);
+    if (node === range.startContainer) part.setStart(node, range.startOffset);
+    if (node === range.endContainer) part.setEnd(node, range.endOffset);
+    rects.push(...part.getClientRects());
+  }
+  return rects;
+}
+
+function mergeByLine(rects) {
+  const out = [];
+  for (const r of rects) {
+    const last = out[out.length - 1];
+    const sameLine = last && Math.abs((r.top + r.bottom) - (last.top + last.bottom)) < r.height
+      && r.left - last.right < r.height * 2 && r.right > last.left;
+    if (sameLine) {
+      last.left = Math.min(last.left, r.left); last.right = Math.max(last.right, r.right);
+      last.top = Math.min(last.top, r.top); last.bottom = Math.max(last.bottom, r.bottom);
+      last.width = last.right - last.left; last.height = last.bottom - last.top;
+    } else out.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height });
+  }
+  return out;
+}
+
+// khung đều cho từng dòng OCR, nới tới giữa khe với dòng trên/dưới
+function lineBoxes(words) {
+  const lines = new Map();
+  for (const w of words) {
+    const l = lines.get(w.l) || { top: 1, bottom: 0, left: 1, right: 0 };
+    l.top = Math.min(l.top, w.y); l.bottom = Math.max(l.bottom, w.y + w.h);
+    l.left = Math.min(l.left, w.x); l.right = Math.max(l.right, w.x + w.w);
+    lines.set(w.l, l);
+  }
+  const list = [...lines.values()].sort((a, b) => a.top - b.top);
+  list.forEach((a, i) => {
+    const b = list.slice(i + 1).find((x) => x.left < a.right && x.right > a.left); // cùng cột
+    if (!b) return;
+    const gap = b.top - a.bottom;
+    if (gap > 0 && gap < (a.bottom - a.top) * 1.5) a.bottom = b.top = a.bottom + gap / 2;
+  });
+  return lines;
+}
+
 /* ---------- Reader ---------- */
 export class Reader {
   constructor({ container, pdf, book, store, onPage, onStatus }) {
@@ -200,12 +293,6 @@ export class Reader {
         await new lib.TextLayer({ textContentSource: content, container: layer, viewport }).render();
         if (stale()) return;
         layer.append(el("div", { class: "endOfContent" }));
-        layer.addEventListener("pointerdown", () => {
-          layer.classList.add("selecting");
-          const done = () => layer.classList.remove("selecting");
-          addEventListener("pointerup", done, { once: true });
-          addEventListener("pointercancel", done, { once: true });
-        });
         this.textCache.set(p.n, native);
       } else {
         await this.attachOcr(p, stale);
@@ -303,19 +390,28 @@ export class Reader {
     }
     const layer = el("div", { class: "ocrLayer" });
     p.div.append(layer);
-    const h = p.size.h * this.scale, w = p.size.w * this.scale;
+    const w = p.size.w * this.scale;
+    const lines = lineBoxes(data.words);
     const spans = data.words.map((word, i) => {
       const s = el("span");
       const next = data.words[i + 1];
-      s.textContent = word.t + (next && next.l === word.l ? " " : "");
+      const sameLine = next && next.l === word.l;
+      const { top, bottom } = lines.get(word.l);
+      // khoảng cách tới từ kế tiếp thuộc về từ này (trừ khi là khe giữa hai cột)
+      const joined = sameLine && next.x > word.x && next.x - (word.x + word.w) < (bottom - top) * 2;
+      const width = joined ? next.x - word.x : word.w;
+      const height = (bottom - top) * p.size.h;
+      s.textContent = word.t + (sameLine ? " " : "");
       Object.assign(s.style, {
-        left: `${word.x * 100}%`, top: `${word.y * 100}%`,
-        fontSize: `calc(var(--total-scale-factor) * ${word.h * p.size.h * 0.9}px)`, height: `${word.h * 100}%`
+        left: `${word.x * 100}%`, top: `${top * 100}%`, height: `${(bottom - top) * 100}%`,
+        fontSize: `calc(var(--total-scale-factor) * ${height * 0.75}px)`,
+        lineHeight: `calc(var(--total-scale-factor) * ${height}px)`
       });
       layer.append(s);
-      if (next && next.l !== word.l) layer.append(el("br"));
-      return [s, word.w * w];
+      if (next && !sameLine) layer.append(el("br"));
+      return [s, width * w];
     });
+    layer.append(el("div", { class: "endOfContent" }));
     // co giãn chữ ẩn cho khớp bề rộng chữ trên ảnh (đo hết rồi mới ghi)
     const widths = spans.map(([s]) => s.offsetWidth);
     spans.forEach(([s, target], i) => { if (widths[i]) s.style.transform = `scaleX(${target / widths[i]})`; });
@@ -384,12 +480,11 @@ export class Reader {
     const start = range.startContainer.parentElement?.closest(".page");
     if (!start) return null;
     const box = start.getBoundingClientRect();
-    const rects = [...range.getClientRects()]
-      .filter((r) => r.width > 1 && r.height > 1 && r.width < box.width * 0.98
-        && r.top >= box.top - 2 && r.bottom <= box.bottom + 2)
+    const rects = mergeByLine(textRects(range)
+      .filter((r) => r.width > 1 && r.height > 1 && r.top >= box.top - 2 && r.bottom <= box.bottom + 2))
       .map((r) => ({
         x: (r.left - box.left) / box.width, y: (r.top - box.top) / box.height,
-        w: r.width / box.width, h: r.height / box.height
+        w: (r.right - r.left) / box.width, h: (r.bottom - r.top) / box.height
       }));
     return { page: Number(start.dataset.page), rects };
   }

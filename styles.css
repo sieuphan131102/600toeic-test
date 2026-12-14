@@ -72,6 +72,9 @@ textarea{width:100%;resize:vertical;margin-top:10px}
 .ocrLayer{position:absolute;inset:0;z-index:2;overflow:hidden;line-height:1}
 .ocrLayer span{position:absolute;white-space:pre;color:transparent;transform-origin:0 0;cursor:text;font-family:sans-serif}
 .ocrLayer br{user-select:none}
+.ocrLayer span{z-index:1}
+.ocrLayer .endOfContent{display:block;position:absolute;inset:100% 0 0;z-index:0;cursor:default;user-select:none;-webkit-user-select:none}
+.ocrLayer.selecting .endOfContent{top:0}
 .ocrLayer ::selection{background:rgb(30 120 255/.3);color:transparent}
 .ocr-btn{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:3;box-shadow:var(--shadow);white-space:nowrap}
 .hl-layer{position:absolute;inset:0;pointer-events:none;z-index:1;mix-blend-mode:multiply}

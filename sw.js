@@ -1,5 +1,5 @@
 // Service worker: cho phép cài app và mở lại khi mất mạng
-const CACHE = "lexio-v4";
+const CACHE = "lexio-v6";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/ai.js", "/config.js", "/reader.js", "/store.js", "/ui.js",
   "/manifest.webmanifest", "/icon-192.png"];
 const CDN = ["cdn.jsdelivr.net", "www.gstatic.com", "fonts.googleapis.com", "fonts.gstatic.com"];

@@ -381,27 +381,33 @@ const speakBtn = (text) => `<button class="mini" data-speak="${esc(text)}">🔊 
 
 const noteHtml = (note) => (note ? `<p class="callout">⚠️ ${esc(note)}</p>` : "");
 
-function translateText(sel) {
+// nút nâng cấp bản dịch nhanh bằng AI
+let retryWithAI = null;
+const aiButton = (isAI) => (!isAI && AI.hasAI() ? `<button class="mini" data-do="ai">✨ Dịch bằng AI</button>` : "");
+
+function translateText(sel, ai) {
+  retryWithAI = () => translateText(sel, true);
   lastResult = null;
   runResult("Bản dịch", `<blockquote>${esc(sel.text)}</blockquote>${speakBtn(sel.text)}`, async () => {
-    const { text: out, note } = await AI.translate(sel.text);
+    const { text: out, note, ai: isAI } = await AI.translate(sel.text, { ai });
     lastResult = { term: sel.text, meaning: out, context: sel.context, page: sel.place?.page };
-    return `${noteHtml(note)}<div class="translation">${md(out)}</div><div class="row"><button class="mini" data-do="copy">📋 Chép bản dịch</button><button class="mini" data-do="save">⭐ Lưu vào sổ từ</button></div>`;
+    return `${noteHtml(note)}<div class="translation">${md(out)}</div><div class="row"><button class="mini" data-do="copy">📋 Chép bản dịch</button><button class="mini" data-do="save">⭐ Lưu vào sổ từ</button>${aiButton(isAI)}</div>`;
   });
 }
 
-function lookup(sel) {
+function lookup(sel, ai) {
+  retryWithAI = () => lookup(sel, true);
   lastResult = null;
   const word = sel.text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
   if (!word) return;
   runResult("Tra từ", `<div class="word">${esc(word)}</div>${speakBtn(word)}`, async () => {
-    const r = await AI.lookupWord(word, sel.context);
+    const r = await AI.lookupWord(word, sel.context, { ai });
     lastResult = { term: word, meaning: r.meaning, ipa: r.ipa || "", context: sel.context, page: sel.place?.page };
     return `${noteHtml(r.note)}<p class="muted">${esc([r.ipa, r.pos].filter(Boolean).join(" · "))}</p>
       <div class="translation"><p>${esc(r.meaning)}</p></div>
       ${r.others?.length ? `<p class="muted">Nghĩa khác: ${esc([].concat(r.others).join("; "))}</p>` : ""}
       ${r.example ? `<blockquote>${esc(r.example)}${r.example_translation ? `<br><em>${esc(r.example_translation)}</em>` : ""}</blockquote>` : ""}
-      <button class="mini" data-do="save">⭐ Lưu vào sổ từ</button>`;
+      <button class="mini" data-do="save">⭐ Lưu vào sổ từ</button> ${aiButton(r.ai)}`;
   });
 }
 
@@ -461,20 +467,25 @@ function exportNotes() {
 }
 
 /* =============== Dịch cả trang & trợ lý =============== */
-async function translatePage() {
+async function translatePage(ai = AI.usesAI()) {
   const r = reader, b = book, n = r.current, out = $("#page-translation");
   const path = `books/${b.id}/translations/${n}`;
-  const render = (t, note) => { out.innerHTML = `<h4>Bản dịch trang ${n}</h4>${noteHtml(note)}<div class="translation">${md(t)}</div>`; };
+  const render = (t, note, isAI) => {
+    out.innerHTML = `<h4>Bản dịch trang ${n}</h4>${noteHtml(note)}<div class="translation">${md(t)}</div>${aiButton(isAI)}`;
+    const upgrade = $('[data-do="ai"]', out);
+    if (upgrade) upgrade.onclick = () => translatePage(true);
+  };
   out.innerHTML = `<div class="loading">Đang dịch trang ${n}…</div>`;
   try {
     const saved = await store.get(path);
-    if (saved?.target === AI.settings.target) return render(saved.text);
+    const savedAI = saved?.engine !== "fast";
+    if (saved?.target === AI.settings.target && (savedAI || !ai)) return render(saved.text, "", savedAI);
     const text = await r.pageText(n);
     if (!text) throw new Error("Trang này không có chữ để dịch.");
-    const result = await AI.translate(text.replace(/(\p{L})-\n(\p{Ll})/gu, "$1$2"));
+    const result = await AI.translate(text.replace(/(\p{L})-\n(\p{Ll})/gu, "$1$2"), { ai });
     // bản dịch máy tạm thời không lưu, để lần sau dịch lại bằng Gemini
-    if (!result.note) await store.set(path, { text: result.text, target: AI.settings.target });
-    if (reader === r) render(result.text, result.note);
+    if (!result.note) await store.set(path, { text: result.text, target: AI.settings.target, engine: result.ai ? "ai" : "fast" });
+    if (reader === r) render(result.text, result.note, result.ai);
   } catch (e) { out.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
 }
 
@@ -562,7 +573,7 @@ function nextCard() {
 /* =============== Cài đặt & sự kiện =============== */
 function openSettings() {
   const s = AI.settings, f = $("#settings-form");
-  for (const name of ["key", "model", "source", "target", "ocrEngine"]) f.elements[name].value = s[name];
+  for (const name of ["key", "model", "source", "target", "ocrEngine", "translator"]) f.elements[name].value = s[name];
   f.elements.autoOcr.checked = s.autoOcr;
   showDialog($("#settings"));
 }
@@ -657,7 +668,7 @@ function bind() {
     const f = e.target.elements;
     AI.saveSettings({
       key: f.key.value.trim(), model: f.model.value.trim() || "gemini-flash-latest",
-      source: f.source.value, target: f.target.value, ocrEngine: f.ocrEngine.value, autoOcr: f.autoOcr.checked
+      source: f.source.value, target: f.target.value, ocrEngine: f.ocrEngine.value, translator: f.translator.value, autoOcr: f.autoOcr.checked
     });
     toast("Đã lưu cài đặt");
   };
@@ -735,7 +746,14 @@ function bind() {
     if (s && s.text.split(" ").length <= 3) { selection = s; lookup(s); }
   });
   // cảm ứng: chỉ đóng khi chạm ra ngoài vùng chữ đã chọn (không tính thao tác cuộn)
-  $("#viewer").addEventListener("click", () => { if (isTouch() && getSelection().isCollapsed) hidePopups(); });
+  $("#viewer").addEventListener("click", (e) => {
+    if (!getSelection().isCollapsed) return;
+    if (isTouch()) hidePopups();
+    // điện thoại: chạm khoảng trống trên sách để đóng bảng công cụ (chạm vào chữ thì không)
+    if (isNarrow() && $("#side").classList.contains("open") && !e.target.closest("button, .textLayer span, .ocrLayer span")) {
+      if (layers.some((l) => l.name === "panel")) closeLayer("panel"); else hideSide();
+    }
+  });
   $("#sel-bar").onpointerdown = (e) => e.preventDefault(); // giữ vùng chọn khi bấm nút
   $("#sel-bar").onclick = (e) => {
     const b = e.target.closest("button");
@@ -762,6 +780,7 @@ function bind() {
     const say = e.target.closest("[data-speak]");
     if (say) speak(say.dataset.speak);
     const act = e.target.closest("#result [data-do]")?.dataset.do;
+    if (act === "ai") retryWithAI?.();
     if (act === "save" && lastResult) saveVocab(lastResult).catch(fail);
     if (act === "copy" && lastResult) navigator.clipboard.writeText(lastResult.meaning).then(() => toast("Đã chép"));
   });
