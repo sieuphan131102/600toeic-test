@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f7a62">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Lexio">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <title>Lexio – Đọc và dịch tài liệu</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📖</text></svg>">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/web/pdf_viewer.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Đăng nhập -->
+<section data-view="auth" class="auth">
+  <div class="auth-intro">
+    <div class="logo">📖 Lexio</div>
+    <h1>Đọc sách ngoại ngữ,<br>hiểu ngay tại chỗ.</h1>
+    <ul>
+      <li>Tải sách PDF, kể cả bản scan</li>
+      <li>Nhấn đúp để tra từ, bôi đen để dịch</li>
+      <li>Tô sáng, ghi chú, ôn từ vựng</li>
+    </ul>
+  </div>
+  <div class="auth-box">
+    <h2>Đăng nhập</h2>
+    <div id="auth-firebase">
+      <button id="btn-google" class="wide">Tiếp tục với Google</button>
+      <div class="or">hoặc</div>
+      <form id="auth-form">
+        <input id="email" type="email" placeholder="Email" required autocomplete="email">
+        <input id="password" type="password" placeholder="Mật khẩu" required minlength="6" autocomplete="current-password">
+        <button class="primary wide" value="signin">Đăng nhập</button>
+        <button class="wide" value="signup">Tạo tài khoản</button>
+      </form>
+      <button id="btn-reset" class="link">Quên mật khẩu?</button>
+    </div>
+    <p id="auth-setup" class="callout" hidden>Firebase chưa được cấu hình. Dán thông tin dự án vào <code>config.js</code> (xem README) để bật đăng nhập và đồng bộ.</p>
+    <button id="btn-guest" class="wide ghost">Dùng thử không cần tài khoản</button>
+    <button data-do="install" class="wide">📲 Cài app lên màn hình chính</button>
+  </div>
+</section>
+
+<!-- Thư viện -->
+<section data-view="library" class="library" hidden>
+  <header class="topbar">
+    <div class="logo">📖 Lexio</div>
+    <input id="lib-search" type="search" placeholder="Tìm sách…">
+    <div class="spacer"></div>
+    <button id="btn-vocab">⭐ Sổ từ <b id="vocab-count">0</b></button>
+    <button data-do="settings" title="Cài đặt">⚙️</button>
+    <button data-do="theme" title="Sáng / tối">🌓</button>
+    <button data-do="install">📲 Cài app</button>
+    <span id="user-name" class="muted"></span>
+    <button id="btn-logout">Đăng xuất</button>
+  </header>
+  <main>
+    <label class="drop">
+      <input id="file-input" type="file" accept="application/pdf,.pdf" multiple hidden>
+      <span class="drop-icon">⬆️</span>
+      <b>Tải sách PDF lên</b>
+      <span class="muted">Bấm để chọn hoặc kéo thả vào đây</span>
+    </label>
+    <p id="lib-empty" class="muted center">Thư viện đang trống. Thêm cuốn sách đầu tiên để bắt đầu.</p>
+    <div id="book-grid" class="grid"></div>
+  </main>
+</section>
+
+<!-- Trình đọc -->
+<section data-view="reader" class="reader" hidden>
+  <header class="topbar">
+    <button id="btn-back">← Thư viện</button>
+    <b id="book-title"></b>
+    <span id="status" class="muted"></span>
+    <div class="spacer"></div>
+    <div class="group">
+      <button id="btn-prev" title="Trang trước">‹</button>
+      <input id="page-input" type="number" min="1" value="1" aria-label="Trang"> / <span id="page-total">1</span>
+      <button id="btn-next" title="Trang sau">›</button>
+    </div>
+    <div class="group">
+      <button id="btn-zoom-out" title="Thu nhỏ">−</button>
+      <button id="btn-zoom-in" title="Phóng to">+</button>
+    </div>
+    <select id="paper" title="Màu nền trang">
+      <option value="">Giấy trắng</option><option value="sepia">Giấy ấm</option><option value="night">Ban đêm</option>
+    </select>
+    <div class="group">
+      <button id="btn-read-page" title="Đọc to trang này">🔊</button>
+      <button id="btn-stop" title="Dừng đọc">⏹</button>
+      <select id="rate" title="Tốc độ đọc"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select>
+    </div>
+    <button data-do="settings" title="Cài đặt">⚙️</button>
+    <button id="btn-side" title="Ẩn/hiện bảng công cụ">☰</button>
+  </header>
+  <div class="workspace">
+    <div id="viewer"></div>
+    <aside id="side">
+      <nav class="tabs">
+        <button data-tab="translate" class="active">Dịch</button>
+        <button data-tab="ai">Trợ lý</button>
+        <button data-tab="notes">Ghi chú</button>
+        <button data-tab="nav">Tìm & mục lục</button>
+        <button id="side-close" title="Đóng">✕</button>
+      </nav>
+      <div data-panel="translate" class="panel">
+        <div id="result" class="card"></div>
+        <button id="btn-translate-page" class="wide primary">🌐 Dịch cả trang đang đọc</button>
+        <div id="page-translation"></div>
+      </div>
+      <div data-panel="ai" class="panel" hidden>
+        <div class="row"><button data-ai="summarize">📝 Tóm tắt trang</button><button data-ai="quiz">❓ Câu hỏi ôn tập</button></div>
+        <textarea id="question" rows="3" placeholder="Hỏi về nội dung trang đang đọc…"></textarea>
+        <button data-ai="ask" class="wide primary">Gửi câu hỏi</button>
+        <div id="ai-output"></div>
+      </div>
+      <div data-panel="notes" class="panel" hidden>
+        <button id="btn-export-notes" class="wide">⬇️ Xuất ghi chú (.md)</button>
+        <div id="notes"></div>
+      </div>
+      <div data-panel="nav" class="panel" hidden>
+        <form id="search-form" class="row"><input id="search-input" type="search" placeholder="Tìm trong sách…"><button>Tìm</button></form>
+        <div id="search-results"></div>
+        <h4>Mục lục</h4>
+        <div id="outline"></div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<div id="sel-bar" hidden>
+  <button data-sel="translate">🌐 Dịch</button>
+  <button data-sel="lookup">📖 Tra từ</button>
+  <button data-sel="explain">💡 Giải thích</button>
+  <button data-sel="speak" title="Đọc to">🔊</button>
+  <button data-sel="copy" title="Sao chép">📋</button>
+  <button data-sel="note" title="Ghi chú">📝</button>
+  <button data-color="yellow" class="dot yellow" title="Tô vàng"></button>
+  <button data-color="green" class="dot green" title="Tô xanh"></button>
+  <button data-color="pink" class="dot pink" title="Tô hồng"></button>
+  <button data-sel="close" title="Đóng">✕</button>
+</div>
+
+<dialog id="settings">
+  <form method="dialog" id="settings-form">
+    <h3>Cài đặt</h3>
+    <label>Ngôn ngữ của sách<select name="source" class="langs"></select></label>
+    <label>Dịch sang<select name="target" class="langs"></select></label>
+    <label>Gemini API key (không bắt buộc)<input name="key" type="password" autocomplete="off" placeholder="Lấy tại aistudio.google.com"></label>
+    <p class="muted">Có key: dịch theo ngữ cảnh, giải thích, tóm tắt, hỏi đáp. Không có key: dùng dịch máy miễn phí. Key chỉ lưu trên trình duyệt này.</p>
+    <label>Model<input name="model"></label>
+    <label>Bộ nhận dạng chữ (OCR)
+      <select name="ocrEngine">
+        <option value="tesseract">Tesseract – miễn phí, bôi đen trực tiếp trên trang</option>
+        <option value="gemini">Gemini – chính xác hơn, đọc ở bảng bên</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" name="autoOcr"> Tự động OCR khi mở trang scan</label>
+    <div class="row end"><button value="cancel" formnovalidate>Đóng</button><button class="primary" value="save">Lưu</button></div>
+  </form>
+</dialog>
+
+<dialog id="vocab">
+  <form method="dialog" class="row"><h3>Sổ từ vựng</h3><div class="spacer"></div><button>✕</button></form>
+  <div class="row"><input id="vocab-search" type="search" placeholder="Tìm từ…"><button id="btn-review" class="primary">🧠 Ôn tập</button><button id="btn-export">CSV</button></div>
+  <div id="card" class="card center" hidden></div>
+  <div id="vocab-list"></div>
+</dialog>
+
+<div id="progress" hidden>
+  <div id="progress-text"></div>
+  <div class="bar"><i id="progress-bar"></i></div>
+  <button id="progress-cancel" hidden>Dừng</button>
+</div>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
